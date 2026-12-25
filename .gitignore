@@ -1,0 +1,11 @@
+node_modules/
+workspace/
+scratch/
+*.mp4
+*.mov
+*.tmp.*
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example

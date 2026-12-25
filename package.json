@@ -1,0 +1,15 @@
+{
+  "name": "postermaking-vaani-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Standalone minimal poster maker, auto-fill 16:9 image masterer, sing-along video renderer & SRT studio",
+  "scripts": {
+    "start": "node studio-server.mjs --open",
+    "serve": "node studio-server.mjs",
+    "render": "node render-video.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}
