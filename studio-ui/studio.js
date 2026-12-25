@@ -7,9 +7,10 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   mode: 'poster', // 'poster' | 'video' | 'srt'
+  offline: false,
   bootstrap: null,
   project: {
-    slug: 'zihaal-e-miskeen-khusrau-ghazal',
+    slug: 'postermaking-project',
     titleDevanagari: 'ज़े-हाल-ए-मिस्कीं मकुन तग़ाफ़ुल',
     artist: 'हज़रत अमीर ख़ुसरो',
     raga: 'यमन',
@@ -27,6 +28,7 @@ const state = {
     textSide: 'left',
     textTone: 'light',
     heroImage: '',
+    dataUrl: '',
     rawRelPath: '',
     masterSettings: {
       heroSide: 'right',
@@ -143,8 +145,155 @@ function fitStageFrames() {
 let posterTimer = null;
 const schedulePoster = () => { clearTimeout(posterTimer); posterTimer = setTimeout(refreshPoster, 90); };
 
+const OFFLINE_BOOTSTRAP = {
+  styles: [
+    { id: 'mehfil-shama', name: 'Mehfil Shama Noir', hindi: 'महफ़िल शमा', tone: 'dark' },
+    { id: 'nikunj-shringar', name: 'Nikunj Shringar', hindi: 'निकुंज शृंगार', tone: 'dark' },
+    { id: 'malhar-megh', name: 'Malhar Megh Monsoon', hindi: 'मल्हार मेघ', tone: 'dark' },
+    { id: 'braj-pothi', name: 'Braj Pothi Daylight', hindi: 'ब्रज पोथी', tone: 'light' },
+    { id: 'sadhak-lotus', name: 'Sadhak Royal Lotus', hindi: 'साधक कमल', tone: 'dark' },
+    { id: 'kripa-mantra', name: 'Kripa Mantra Glow', hindi: 'कृपा मन्त्र', tone: 'dark' },
+    { id: 'talhati-dark', name: 'Talhati Heritage Dark', hindi: 'तलहटी मंदिर', tone: 'dark' },
+  ],
+  moods: [
+    { id: 'mehfil_shama', name: 'Mehfil Shama' },
+    { id: 'nikunj_bihag', name: 'Nikunj Bihag' },
+    { id: 'malhar_monsoon', name: 'Malhar Monsoon Rain' },
+    { id: 'gokul_swarna', name: 'Gokul Swarna Pollen' },
+    { id: 'kedar_viraha', name: 'Kedar Viraha Dusk' },
+    { id: 'moonlit', name: 'Moonlit Yamuna' },
+    { id: 'prabhat', name: 'Prabhat Dawn' },
+  ],
+  fonts: [
+    { id: 'Noto Serif Devanagari', label: 'Noto Serif Devanagari' },
+    { id: 'Laila', label: 'Laila' },
+    { id: 'Yatra One', label: 'Yatra One' },
+    { id: 'Rozha One', label: 'Rozha One' },
+  ],
+  invocations: [
+    { label: 'श्री राधावल्लभ', text: '॥ श्री राधावल्लभ लाल की जय ॥' },
+    { label: 'श्री गिरिराज धरण', text: '॥ श्री गिरिराज धरण की जय ॥' },
+    { label: 'ॐ नमः शिवाय', text: '॥ ॐ नमः शिवाय ॥' },
+    { label: 'श्री सीताराम', text: '॥ श्री सीतारामचन्द्राभ्यां नमः ॥' },
+    { label: 'जय जगन्नाथ', text: '॥ जय जगन्नाथ महाप्रभु ॥' },
+  ],
+  tracks: [],
+  plates: [],
+};
+
+const escH = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const hexToRgbArr = (hex) => {
+  const c = String(hex || '#160A0E').replace('#', '').padEnd(6, '0').slice(0, 6);
+  const n = parseInt(c, 16);
+  return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+};
+
+function renderOfflinePosterHtml(p) {
+  const st = p.style || 'mehfil-shama';
+  const isLight = st === 'braj-pothi';
+  const ov = p.overrides || {};
+  const isArtLeft = p.masterSettings?.heroSide === 'left';
+  const dir = isArtLeft ? '270deg' : '90deg';
+  const gradHex = p.masterSettings?.gradHex || (isLight ? '#FBF0D9' : st === 'malhar-megh' ? '#051A26' : st === 'nikunj-shringar' ? '#1E0913' : st === 'sadhak-lotus' ? '#0A1236' : st === 'kripa-mantra' ? '#07101E' : st === 'talhati-dark' ? '#16100E' : '#12070B');
+  const rgb = hexToRgbArr(gradHex);
+  const veilAlpha = ov.veilOpacity !== undefined ? Number(ov.veilOpacity) : 1;
+  const align = ov.textAlign || 'center';
+  const alignItems = align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
+  const f1 = ov.fontL1 ? `'${ov.fontL1}','Laila',serif` : (isLight ? "'Laila',serif" : "'Laila','Noto Serif Devanagari',serif");
+  const f2 = ov.fontL2 ? `'${ov.fontL2}','Noto Serif Devanagari',serif` : "'Noto Serif Devanagari','Laila',serif";
+  const s1 = Number(ov.sizeL1 || 70);
+  const s2 = Number(ov.sizeL2 || 106);
+  const l1Col = ov.l1Color || (isLight ? '#3B110B' : '#FFFDF8');
+  const l2Grad = ov.l2GradMid
+    ? `linear-gradient(180deg, ${ov.l2GradStart || '#FFFDF2'} 0%, ${ov.l2GradMid} 100%)`
+    : (isLight ? 'linear-gradient(180deg, #D9480F 0%, #B91C1C 62%, #7F1D1D 100%)' : 'linear-gradient(180deg, #FFFDF2 0%, #FFE066 48%, #F59E0B 100%)');
+  const imgSrc = p.dataUrl || '';
+  const logoRel = '../assets/vrindopnishad-white-logo.png';
+  const bgPos = isArtLeft ? 'left center' : 'right center';
+  const toran = isLight
+    ? `<svg style="position:absolute;top:0;left:0;width:1280px;height:32px;z-index:16;" viewBox="0 0 1280 32">${Array.from({ length: 18 }, (_, i) => `<path d="M${i*74+8},0 Q${i*74+26},30 ${i*74+44},0 Z" fill="${['#D97706','#9D174D','#0F766E','#C2410C'][i%4]}" opacity="0.9"/>`).join('')}</svg>`
+    : '';
+  const imgHtml = imgSrc
+    ? `<img src="${imgSrc}" style="position:absolute;top:0;${isArtLeft?'left:0;':'right:0;'}width:760px;height:720px;object-fit:cover;object-position:50% 22%;-webkit-mask-image:linear-gradient(${isArtLeft?'270deg':'90deg'},transparent 0%,#000 34%,#000 100%);mask-image:linear-gradient(${isArtLeft?'270deg':'90deg'},transparent 0%,#000 34%,#000 100%);"/>`
+    : '';
+  const bgGlow = isLight
+    ? 'radial-gradient(ellipse 48% 58% at 28% 48%, rgba(255,252,240,0.75) 0%, rgba(245,158,11,0.14) 70%, transparent 100%)'
+    : 'radial-gradient(ellipse 46% 58% at 28% 52%, rgba(245,158,11,0.22) 0%, rgba(190,24,93,0.06) 52%, transparent 78%)';
+  return `<!doctype html><html lang="hi"><head><meta charset="UTF-8"/>
+    <link href="https://fonts.googleapis.com/css2?family=Laila:wght@600;700&family=Noto+Serif+Devanagari:wght@700;800;900&family=Rozha+One&family=Yatra+One&display=swap" rel="stylesheet"/>
+    <style>
+      *{box-sizing:border-box;margin:0;padding:0;}
+      html,body{width:1280px;height:720px;overflow:hidden;background:${gradHex};-webkit-font-smoothing:antialiased;}
+      .c{position:relative;width:1280px;height:720px;overflow:hidden;}
+      .veil{position:absolute;inset:0;opacity:${veilAlpha.toFixed(2)};background:linear-gradient(${dir}, rgba(${rgb},0.96) 0%, rgba(${rgb},0.84) 45%, rgba(${rgb},0.16) 72%, rgba(${rgb},0) 88%);}
+      .glow{position:absolute;inset:0;background:${bgGlow};pointer-events:none;}
+      .brand{position:absolute;top:24px;${isArtLeft?'left:28px;':'right:28px;'}display:${p.showBrand!==false?'flex':'none'};align-items:center;gap:10px;z-index:15;}
+      .brand img{width:38px;height:38px;object-fit:contain;filter:drop-shadow(0 2px 8px rgba(0,0,0,0.6));}
+      .brand span{font-family:'Laila',serif;font-size:22px;font-weight:700;color:${isLight?'#3B110B':'#FFF6E4'};}
+      .inv{position:absolute;top:26px;left:50%;transform:translateX(-50%);z-index:15;display:${isLight && p.showInvocation!==false?'block':'none'};font-family:'Laila',serif;font-size:22px;font-weight:700;color:#3B110B;white-space:nowrap;}
+      .stack{position:absolute;top:51%;transform:translate(${Number(ov.offsetX||0)}px, calc(-50% + ${Number(ov.offsetY||0)}px));${isArtLeft?'right:42px;':'left:42px;'}width:690px;display:flex;flex-direction:column;align-items:${alignItems};text-align:${align};z-index:12;}
+      .l1{font-family:${f1};font-weight:700;font-size:${s1}px;line-height:1.22;color:${l1Col};text-shadow:${isLight?'0 2px 0 rgba(255,253,245,0.95)':'0 5px 18px rgba(0,0,0,0.95)'};}
+      .l2{font-family:${f2};font-weight:900;font-size:${s2}px;line-height:1.24;background:${l2Grad};-webkit-background-clip:text;background-clip:text;color:transparent;filter:${isLight?'drop-shadow(0 3px 0 rgba(255,253,245,0.95))':'drop-shadow(0 6px 12px rgba(0,0,0,0.95)) drop-shadow(0 0 28px rgba(245,158,11,0.45))'};padding:36px 28px 26px 28px;margin:-28px -28px -12px -28px;}
+      .sub{margin-top:16px;font-family:'Laila',serif;font-size:28px;font-weight:700;color:${isLight?'#9A3412':'#FCE7F3'};}
+    </style></head><body><div class="c">
+      ${imgHtml}<div class="veil"></div><div class="glow"></div>${toran}
+      <div class="inv">${escH(p.invocation)}</div>
+      <div class="brand"><img src="${logoRel}"/><span>${escH(p.brandText || 'वृन्दोपनिषद्')}</span></div>
+      <div class="stack">
+        ${p.line1 ? `<div class="l1">${escH(p.line1)}</div>` : ''}
+        <div class="l2">${escH(p.line2 || 'मकुन तग़ाफ़ुल')}</div>
+        ${p.sub ? `<div class="sub">॥ ${escH(p.sub)} ॥</div>` : ''}
+      </div>
+    </div></body></html>`;
+}
+
+async function extractCanvasSwatches(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = 48; c.height = 27;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, 48, 27);
+        const d = ctx.getImageData(0, 0, 48, 27).data;
+        let er = 0, eg = 0, eb = 0, ec = 0;
+        const buckets = new Map();
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], g = d[i+1], b = d[i+2];
+          er += r; eg += g; eb += b; ec++;
+          const k = `${(r>>5)<<5},${(g>>5)<<5},${(b>>5)<<5}`;
+          const cur = buckets.get(k) || { r: 0, g: 0, b: 0, n: 0 };
+          cur.r += r; cur.g += g; cur.b += b; cur.n++;
+          buckets.set(k, cur);
+        }
+        const toHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+        const avgR = er / ec, avgG = eg / ec, avgB = eb / ec;
+        const isBright = (0.299 * avgR + 0.587 * avgG + 0.114 * avgB) / 255 > 0.58;
+        const autoHex = isBright
+          ? toHex(avgR * 0.35 + 250 * 0.65, avgG * 0.35 + 238 * 0.65, avgB * 0.35 + 216 * 0.65)
+          : toHex(avgR * 0.25 + 10, avgG * 0.25 + 8, avgB * 0.25 + 12);
+        const swatches = [autoHex];
+        for (const bk of [...buckets.values()].sort((a, b) => b.n - a.n)) {
+          if (swatches.length >= 5) break;
+          swatches.push(toHex(bk.r / bk.n, bk.g / bk.n, bk.b / bk.n));
+        }
+        resolve({ dataUrl, autoHex, swatches, isBright, w: img.naturalWidth, h: img.naturalHeight });
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 async function refreshPoster() {
   const p = state.project;
+  if (state.offline) {
+    $('poster-iframe').srcdoc = renderOfflinePosterHtml(p);
+    return;
+  }
   const res = await fetch('/api/poster/preview-html', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -173,6 +322,10 @@ let cinemaTimer = null;
 const scheduleCinema = () => { clearTimeout(cinemaTimer); cinemaTimer = setTimeout(refreshCinema, 160); };
 
 async function refreshCinema() {
+  if (state.offline) {
+    setStatus('Offline preview — run "npm start" for live video preview, Whisper sync & MP4 render.');
+    return;
+  }
   const res = await fetch('/api/recipe/build', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -438,6 +591,22 @@ function switchMode(newMode) {
 
 async function handleImageUpload(file) {
   if (!file) return;
+  if (state.offline) {
+    const res = await extractCanvasSwatches(file);
+    state.project.dataUrl = res.dataUrl;
+    state.project.masterSettings.gradHex = res.autoHex;
+    state.project.extractedSwatches = res.swatches;
+    state.project.style = res.isBright ? 'braj-pothi' : 'mehfil-shama';
+    state.project.textTone = res.isBright ? 'dark' : 'light';
+    $('raw-master-controls').classList.remove('hidden');
+    $('raw-dims-label').textContent = `${res.w}×${res.h} → 16:9`;
+    $('input-grad-hex').value = res.autoHex;
+    renderSwatches();
+    syncUI();
+    refreshPoster();
+    setStatus(`Previewing "${file.name}" offline — run "npm start" for 1080p WebP export.`);
+    return;
+  }
   await withSpinner($('btn-upload-img'), 'Filling...', async () => {
     setStatus(`Auto-filling "${file.name}" to 16:9...`, 40);
     const buf = await file.arrayBuffer();
@@ -496,6 +665,11 @@ function renderSwatches() {
 }
 
 async function remasterPlate() {
+  if (state.offline) {
+    refreshPoster();
+    setStatus('Updated color blend in offline preview.');
+    return;
+  }
   if (!state.project.rawRelPath) return;
   await withSpinner($('btn-remaster-now'), 'Applying...', async () => {
     setStatus('Updating gradient fill...', 55);
@@ -595,7 +769,15 @@ async function loadTrack(slug) {
 }
 
 async function init() {
-  state.bootstrap = await (await fetch('/api/bootstrap')).json();
+  try {
+    const r = await fetch('/api/bootstrap');
+    if (!r.ok) throw new Error('API unavailable');
+    state.bootstrap = await r.json();
+    state.offline = false;
+  } catch {
+    state.bootstrap = OFFLINE_BOOTSTRAP;
+    state.offline = true;
+  }
 
   const catSel = $('catalog-select');
   for (const t of state.bootstrap.tracks || []) {
@@ -859,6 +1041,12 @@ async function init() {
   }).catch((e) => setStatus(`Error: ${e.message}`, null)));
 
   renderPlates();
+  if (state.offline) {
+    syncUI();
+    await refreshPoster();
+    setStatus('Offline preview active — drop any photo to start (run "npm start" for full MP4 & Whisper).');
+    return;
+  }
   const def = (state.bootstrap.tracks || []).find((t) => t.slug === 'zihaal-e-miskeen-khusrau-ghazal')?.slug || state.bootstrap.tracks?.[0]?.slug;
   if (def) { catSel.value = def; await loadTrack(def); }
   else { syncUI(); await refreshPoster(); }

@@ -663,6 +663,10 @@ export function createStudioServer() {
 
       // === STATIC UI & REPO ASSETS ===
       if (pathname === '/' || pathname === '/index.html') {
+        res.writeHead(302, { Location: '/studio-ui/index.html' });
+        return res.end();
+      }
+      if (pathname === '/studio-ui' || pathname === '/studio-ui/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         return fs.createReadStream(path.join(UI_DIR, 'index.html')).pipe(res);
       }
