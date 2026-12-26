@@ -53,6 +53,34 @@ const PACK_PATH = path.join(REPO_ROOT, 'workspace/youtube-seo-pack.json');
 const RENDER_SCRIPT = path.join(__dirname, 'render-video.mjs');
 const WHISPER_MODEL = path.join(process.env.HOME || '', '.cache/whisper/ggml-large-v3-turbo-q5_0.bin');
 
+// Live integration with Vrindopnisad's locked 10/10 Shorts Pipeline (zero file duplication!)
+const VRIND_ROOT = '/Users/sakhi/code/vrindopnisad';
+const SHORTS_DIR = path.join(VRIND_ROOT, 'scripts/youtube-shorts');
+const SHORTS_OUT_DIR = path.join(VRIND_ROOT, 'scratch/shorts/auto');
+const SHORTS_SRT_DIR = path.join(VRIND_ROOT, 'scratch/production-videos');
+const SHORTS_LOCKS_FILE = path.join(SHORTS_DIR, 'locks.json');
+const SHORTS_CATALOG_FILE = path.join(SHORTS_DIR, 'shorts-catalog.json');
+const SHORTS_STATE_FILE = path.join(SHORTS_DIR, 'shorts-state.json');
+const YT_TOKEN_FILE = path.join(process.env.HOME || '', '.config/vrindopnisad-yt/token.json');
+const shortsJobs = new Map();
+
+function findShortsSrt(trackId) {
+  if (!fs.existsSync(SHORTS_SRT_DIR)) return '';
+  const parts = String(trackId || '').toLowerCase().split('-').filter((x) => x.length >= 4 && !x.startsWith('w'));
+  let best = '', bestScore = 0;
+  for (const f of fs.readdirSync(SHORTS_SRT_DIR)) {
+    if (!f.endsWith('.srt')) continue;
+    const fl = f.toLowerCase();
+    const score = parts.reduce((acc, tok) => acc + (fl.includes(tok) ? 1 : 0), 0);
+    if (score >= 2 && score > bestScore) { best = path.join(SHORTS_SRT_DIR, f); bestScore = score; }
+  }
+  return best;
+}
+
+function readJsonSafe(fp, fallback) {
+  try { return JSON.parse(fs.readFileSync(fp, 'utf8')); } catch { return fallback; }
+}
+
 for (const d of [STUDIO_DATA_DIR, RAW_UPLOADS_DIR, MASTERED_PLATES_DIR, EXPORTS_DIR, SAVED_PROJECTS_DIR]) {
   fs.mkdirSync(d, { recursive: true });
 }
@@ -659,6 +687,109 @@ export function createStudioServer() {
         const fp = path.join(SAVED_PROJECTS_DIR, `${id}.json`);
         if (!fs.existsSync(fp)) return sendJson(res, 404, { error: 'Project not found' });
         return sendJson(res, 200, JSON.parse(fs.readFileSync(fp, 'utf8')));
+      }
+
+      // === INTEGRATED LOCKED SHORTS PIPELINE (reads/runs vrindopnisad/scripts/youtube-shorts/) ===
+      if (pathname === '/api/shorts/overview' && req.method === 'GET') {
+        const locks = readJsonSafe(SHORTS_LOCKS_FILE, { segments: {} });
+        const cat = readJsonSafe(SHORTS_CATALOG_FILE, { tracks: [] });
+        const st = readJsonSafe(SHORTS_STATE_FILE, { rendered: [], uploaded: [] });
+        const doneSet = new Set(st.rendered || []);
+        const tracks = (cat.tracks || []).map((t) => {
+          const srt = findShortsSrt(t.id);
+          return { ...t, hasSrt: Boolean(srt), rendered: doneSet.has(t.id) };
+        });
+        const videos = fs.existsSync(SHORTS_OUT_DIR)
+          ? fs.readdirSync(SHORTS_OUT_DIR)
+              .filter((f) => f.endsWith('.mp4'))
+              .map((f) => {
+                const fp = path.join(SHORTS_OUT_DIR, f);
+                const stat = fs.statSync(fp);
+                const bd = readJsonSafe(fp.replace(/\.mp4$/, '.beats.json'), null);
+                return { name: f, sizeMb: Number((stat.size / (1024 * 1024)).toFixed(1)), mtime: stat.mtimeMs, bpm: bd?.detectedBPM || null, shots: bd?.shots?.length || null };
+              })
+              .sort((a, b) => b.mtime - a.mtime)
+          : [];
+        return sendJson(res, 200, {
+          locks,
+          tracks,
+          videos,
+          oauthReady: fs.existsSync(YT_TOKEN_FILE),
+          renderedCount: doneSet.size,
+          uploadedCount: (st.uploaded || []).length,
+        });
+      }
+
+      if (pathname === '/api/shorts/locks' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const locks = readJsonSafe(SHORTS_LOCKS_FILE, { segments: {} });
+        const seg = locks.segments?.[body.key];
+        if (!seg) return sendJson(res, 404, { error: 'Unknown lock segment' });
+        if (typeof body.locked === 'boolean') seg.locked = body.locked;
+        if (body.bump) {
+          const [maj, mn = 0] = String(seg.version || 'v1.0').replace(/^v/, '').split('.').map(Number);
+          seg.version = `v${maj}.${mn + 1}`;
+        }
+        locks.updatedAt = new Date().toISOString();
+        fs.writeFileSync(SHORTS_LOCKS_FILE, JSON.stringify(locks, null, 2) + '\n');
+        return sendJson(res, 200, locks);
+      }
+
+      if (pathname === '/api/shorts/run' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const jobId = `shorts-${Date.now()}`;
+        const job = { id: jobId, status: 'running', label: body.action === 'refresh' ? 'Refresh Catalog' : (body.only ? body.only : `Batch ${body.limit || 5}`), log: [] };
+        shortsJobs.set(jobId, job);
+
+        let args;
+        if (body.action === 'refresh') {
+          args = [path.join(SHORTS_DIR, 'auto_director.py')];
+        } else {
+          args = [path.join(SHORTS_DIR, 'batch_produce_shorts.py'), '--caption-mode', body.captionMode || 'phrase'];
+          if (process.platform === 'darwin') args.push('--hw');
+          if (body.only) {
+            args.push('--only', String(body.only), '--force');
+          } else {
+            args.push('--limit', String(Number(body.limit || 5)));
+          }
+          if (body.upload) args.push('--upload', '--privacy', body.privacy || 'private');
+        }
+
+        const child = spawn('python3', args, { cwd: VRIND_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+        const pushLog = (chunk) => {
+          for (const ln of chunk.toString().split('\n')) {
+            if (ln.trim()) { job.log.push(ln.trim()); if (job.log.length > 100) job.log.shift(); }
+          }
+        };
+        child.stdout.on('data', pushLog);
+        child.stderr.on('data', pushLog);
+        child.on('close', (code) => {
+          job.status = code === 0 ? 'done' : 'error';
+          job.log.push(code === 0 ? '[OK] Finished cleanly.' : `[ERROR] Exit ${code}`);
+        });
+        return sendJson(res, 200, { jobId });
+      }
+
+      if (pathname.startsWith('/api/shorts/job/') && req.method === 'GET') {
+        const jid = pathname.slice('/api/shorts/job/'.length);
+        return sendJson(res, 200, shortsJobs.get(jid) || { status: 'missing', log: [] });
+      }
+
+      if (pathname.startsWith('/shorts-media/') && req.method === 'GET') {
+        const fname = decodeURIComponent(pathname.slice('/shorts-media/'.length));
+        if (fname.includes('/') || fname.includes('..')) { res.writeHead(403); return res.end(); }
+        const fp = path.join(SHORTS_OUT_DIR, fname);
+        if (!fs.existsSync(fp)) { res.writeHead(404); return res.end(); }
+        const stat = fs.statSync(fp);
+        if (req.headers.range) {
+          const [a, b] = req.headers.range.replace(/bytes=/, '').split('-');
+          const start = parseInt(a, 10) || 0;
+          const end = b ? Math.min(parseInt(b, 10), stat.size - 1) : stat.size - 1;
+          res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Type': 'video/mp4' });
+          return fs.createReadStream(fp, { start, end }).pipe(res);
+        }
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': stat.size, 'Accept-Ranges': 'bytes' });
+        return fs.createReadStream(fp).pipe(res);
       }
 
       // === STATIC UI & REPO ASSETS ===

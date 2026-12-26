@@ -574,6 +574,14 @@ function switchMode(newMode) {
   state.mode = newMode;
   const isPoster = newMode === 'poster';
   const isSrt = newMode === 'srt';
+  const isShorts = newMode === 'shorts';
+
+  document.querySelector('main.workspace').classList.toggle('hidden', isShorts);
+  $('shorts-workspace').classList.toggle('hidden', !isShorts);
+  if (isShorts) {
+    loadShortsOverview();
+    return;
+  }
 
   $('poster-iframe').classList.toggle('hidden', !isPoster);
   $('cinema-iframe').classList.toggle('hidden', isPoster);
@@ -588,6 +596,128 @@ function switchMode(newMode) {
   if (isPoster) schedulePoster();
   else refreshCinema();
 }
+
+// === INTEGRATED SHORTS PIPELINE CONTROLLER ===
+let shortsData = { tracks: [], locks: { segments: {} }, videos: [], oauthReady: false };
+let shortsPollTimer = null;
+
+async function loadShortsOverview() {
+  if (state.offline) return;
+  try {
+    const res = await fetch('/api/shorts/overview');
+    shortsData = await res.json();
+    const segs = shortsData.locks?.segments || {};
+    const total = Object.keys(segs).length;
+    const lockedN = Object.values(segs).filter((s) => s.locked).length;
+    $('sh-lock-summary').textContent = `${lockedN}/${total} LOCKED`;
+    $('sh-lock-summary').className = `sh-chip ${lockedN === total ? 'locked' : 'open'}`;
+    $('sh-stats').textContent = `${shortsData.renderedCount || 0}/${shortsData.tracks.length} done`;
+    $('sh-oauth-chip').textContent = shortsData.oauthReady ? 'API Ready' : 'Local Only (No OAuth)';
+    $('sh-oauth-chip').className = `sh-chip ${shortsData.oauthReady ? 'locked' : 'open'}`;
+    renderShortsTracks();
+    renderShortsVideos();
+    renderShortsLocks();
+  } catch (e) {
+    setStatus(`Shorts API error: ${e.message}`);
+  }
+}
+
+function renderShortsTracks() {
+  const q = ($('sh-search')?.value || '').trim().toLowerCase();
+  const b = $('sh-filter-bucket')?.value || '';
+  const st = $('sh-filter-style')?.value || '';
+  const list = $('sh-track-list');
+  if (!list) return;
+  const rows = (shortsData.tracks || []).filter((t) => {
+    if (b && t.bucket !== b) return false;
+    if (st && t.style !== st) return false;
+    if (q && !(t.id + ' ' + t.title + ' ' + t.hookTop + ' ' + t.hookSub).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  list.innerHTML = rows.map((t) => `
+    <div class="sh-row">
+      <div style="min-width:0;flex:1">
+        <div class="sh-row-title">${t.hookTop}</div>
+        <div class="sh-row-meta">${t.hookSub} · ${t.bpm} BPM · ${t.style === 'gold-heritage' ? 'gold' : 'bw'} ${t.hasSrt ? '· SRT' : ''} ${t.rendered ? '· ✓ Done' : ''}</div>
+      </div>
+      <button class="btn btn-sm" data-sh-one="${t.id}">Render</button>
+    </div>
+  `).join('') || '<p style="font-size:12.5px;color:var(--ink-muted)">No matching tracks.</p>';
+  list.querySelectorAll('[data-sh-one]').forEach((btn) => {
+    btn.addEventListener('click', () => runShortsJob({ only: btn.dataset.shOne, captionMode: $('sh-cap-mode').value }, btn));
+  });
+}
+
+function renderShortsVideos() {
+  const grid = $('sh-video-grid');
+  if (!grid) return;
+  grid.innerHTML = (shortsData.videos || []).map((v) => `
+    <div class="sh-vid">
+      <video controls preload="metadata" src="/shorts-media/${encodeURIComponent(v.name)}"></video>
+      <div class="sh-vid-name">${v.name}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink-muted)">
+        <span>${v.sizeMb} MB${v.bpm ? ` · ${v.bpm} BPM` : ''}</span>
+        <a href="/shorts-media/${encodeURIComponent(v.name)}" download style="color:var(--accent-warm);text-decoration:none;font-weight:700">Save</a>
+      </div>
+    </div>
+  `).join('') || '<p style="font-size:12.5px;color:var(--ink-muted)">No rendered Shorts yet.</p>';
+}
+
+function renderShortsLocks() {
+  const box = $('sh-locks-row');
+  if (!box) return;
+  const segs = shortsData.locks?.segments || {};
+  box.innerHTML = Object.entries(segs).map(([k, v]) => `
+    <button class="sh-lock-btn ${v.locked ? '' : 'open'}" data-lock-key="${k}" data-lock-next="${!v.locked}" title="${String(v.spec || '').replace(/"/g, '&quot;')}">
+      <span>${v.locked ? 'LOCKED' : 'OPEN'}</span>
+      <strong>${k}</strong>
+      <span>${v.version}</span>
+    </button>
+  `).join('');
+  box.querySelectorAll('[data-lock-key]').forEach((btn) => {
+    btn.addEventListener('click', () => withSpinner(btn, 'Saving', async () => {
+      await fetch('/api/shorts/locks', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: btn.dataset.lockKey, locked: btn.dataset.lockNext === 'true' }),
+      });
+      await loadShortsOverview();
+    }));
+  });
+}
+
+async function runShortsJob(payload, btn) {
+  await withSpinner(btn, 'Starting…', async () => {
+    const res = await fetch('/api/shorts/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const d = await res.json();
+    if (!res.ok || !d.jobId) throw new Error(d.error || 'Could not start job');
+    $('sh-job-box').classList.remove('hidden');
+    $('sh-job-title').textContent = payload.action === 'refresh' ? 'Scanning audio catalog…' : (payload.only || `Batch ${payload.limit} (${payload.captionMode})`);
+    pollShortsJob(d.jobId);
+  }).catch((e) => setStatus(`Shorts error: ${e.message}`));
+}
+
+async function pollShortsJob(jid) {
+  clearTimeout(shortsPollTimer);
+  const res = await fetch(`/api/shorts/job/${encodeURIComponent(jid)}`);
+  const j = await res.json();
+  const log = $('sh-job-log');
+  log.textContent = (j.log || []).join('\n');
+  log.scrollTop = log.scrollHeight;
+  const st = $('sh-job-state');
+  st.textContent = j.status;
+  st.className = `sh-chip ${j.status === 'done' ? 'locked' : j.status === 'error' ? 'open' : ''}`;
+  if (j.status === 'running') {
+    shortsPollTimer = setTimeout(() => pollShortsJob(jid), 1500);
+  } else if (j.status === 'done') {
+    loadShortsOverview();
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('btn-sh-batch')?.addEventListener('click', () => runShortsJob({ limit: Number($('sh-limit').value), captionMode: $('sh-cap-mode').value }, $('btn-sh-batch')));
+  $('btn-sh-refresh')?.addEventListener('click', () => runShortsJob({ action: 'refresh' }, $('btn-sh-refresh')));
+  ['sh-search', 'sh-filter-bucket', 'sh-filter-style'].forEach((id) => $(id)?.addEventListener('input', renderShortsTracks));
+});
 
 async function handleImageUpload(file) {
   if (!file) return;
